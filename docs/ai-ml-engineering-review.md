@@ -8,7 +8,7 @@ Role specifications considered: FDM Agentic Engineering and Build Capability Gra
 
 Trackly is a Django job-application tracker with a user-owned job matching feature built from NLTK preprocessing, scikit-learn TF-IDF, and cosine similarity. It demonstrates solid applied software engineering and a small, inspectable NLP inference path: a service boundary, persisted/versioned results, deterministic evidence terms, browser and API integration, and substantial tests. The documentation clearly says it does not call an LLM, train on user data, or claim hiring probability.
 
-This is credible evidence of a practical, explainable NLP feature and production-minded web development. It is not yet evidence of LLM/agent construction, prompt/tool security, RAG with a knowledge store, or evaluation against labelled examples. Those are central to both supplied graduate role descriptions, so the portfolio fit is partial. The strongest next step is to evaluate the existing feature empirically, then clearly explain its limits and decisions. Do not add an agent or LLM merely to match keywords.
+This is credible evidence of a practical, explainable NLP feature and production-minded web development. It is not yet evidence of LLM/agent construction, prompt/tool security, RAG with a knowledge store, or evaluation against labelled examples. Those are central to both supplied graduate role descriptions, so the portfolio fit is partial. The strongest next step is to repair preprocessing, narrow and evaluate the matching signal, then clearly explain its limits. The review also found a production-risky demo seeder, an unbounded/N+1-prone application API list, and a root-running container. Do not add an agent or LLM merely to match keywords.
 
 Before presenting the repository, fix the Docker build-context exposure risk: `Dockerfile` copies the entire context, `.env` exists locally, and there is no `.dockerignore`.
 
@@ -19,6 +19,8 @@ README and `docs/architecture.md` describe a Django SaaS MVP for tracking applic
 The AI/NLP contract (`docs/ai-nlp-contract.md`) describes a deterministic retrieval-style matcher. Inspection of `apps/insights/nlp/text_processing.py`, `similarity.py`, `services.py`, and `models.py` confirms preprocessing, TF-IDF/cosine scoring, explanation terms, persistence, source hashing, and pipeline versioning. No LLM provider, agent framework, model training, labelled evaluation dataset, or evaluation command was found in the reviewed app/docs/config. This is an observation about this repository, not a judgement that the product needs those components.
 
 Scope included application source, tests, settings, dependency pins, README and architecture/AI docs, Docker/deployment configuration, and CI workflow. Generated/cache files and dependency directories were excluded. A local `.env` file is present; its contents were not opened or reproduced. No network or package installation was used.
+
+This supplemental review was static. No new app run or test-suite run was performed for its additional findings.
 
 Checks run:
 
@@ -46,10 +48,13 @@ Checks run:
 | Python/web engineering | Demonstrated | Modular Django apps, services/selectors, REST API, forms, migrations, and tests. |
 | Version control and delivery | Demonstrated | GitHub Actions workflow, Docker Compose, deployment blueprint, and runbooks. Actual squad collaboration cannot be inferred from files. |
 | Security and ownership | Partially demonstrated | Authenticated API defaults and ownership checks/tests exist; Docker build-context hygiene needs correction and privacy/retention policy is not explicit. |
-| AI feature integration | Demonstrated | The deterministic NLP pipeline is called through application services and browser/API workflows. |
+| Demo safety | Missing | `seed_demo_data` can create a fixed-credential superuser, prints demo credentials, and has no local/test-only guard; it also removes stale seeded records. |
+| API scale and request bounds | Partially demonstrated | Querysets are user-scoped, but the nested application list has no related-object prefetch, pagination, or configured throttles; job description and notes are `TextField`s. |
+| Container runtime hardening | Partially demonstrated | Docker image exists and CI checks app/deployment settings, but image is not built in CI and Dockerfile has no non-root `USER`. |
+| AI feature integration | Demonstrated | The deterministic NLP pipeline is called through application services and browser/API workflows; current inputs include company and application-level private notes. |
 | LLM/agent building | Missing | No LLM calls, prompt contracts, tools, agent orchestration, or MCP integration found. |
 | Retrieval/RAG | Partially demonstrated | TF-IDF compares two supplied texts; this is not corpus retrieval or RAG. |
-| Evaluation before/after build | Missing | Tests cover expected behavior and determinism; no labelled benchmark, baseline comparison, or evaluation report found. |
+| Evaluation before/after build | Missing | Tests cover expected behavior and determinism; no labelled benchmark, baseline comparison, or evaluation report found. Pair-specific TF-IDF scores are sorted and bucketed across stored jobs without validation that they are comparable. |
 | AI observability and cost | Partially demonstrated | Version and source hash persist; no AI-specific latency/outcome telemetry or model cost accounting is applicable to current local inference. |
 | Responsible AI and safe use | Partially demonstrated | Non-goals and explainable terms are documented; no empirical error/bias analysis, uncertainty guidance, or explicit data retention policy found. |
 | ML training lifecycle | Not applicable | The current approach is per-request TF-IDF inference and does not train a model. |
@@ -66,20 +71,52 @@ Checks run:
 - **Verify:** Build the image and inspect its filesystem/layers to confirm no `.env` or `.git` is present; confirm the app still builds and starts using environment-provided configuration.
 - **Effort:** Small.
 
+### P0 — Make demo seeding fail safely outside local/test environments
+
+- **Evidence:** `apps/jobs/management/commands/seed_demo_data.py` hardcodes a demo admin with `is_staff=True` and `is_superuser=True`, assigns a deterministic password, prints all demo credentials, and has no environment guard. Its handler upserts those accounts and deletes stale seeded records.
+- **Impact:** Running the command against a production database can create a predictable privileged account and mutate demo data. The README warning alone does not prevent an accidental invocation.
+- **Change:** Refuse to run outside local/test settings unless an explicit, loud override is supplied; do not create a production-capable demo superuser or print credentials outside local/test. Keep destructive stale-record cleanup clearly guarded too.
+- **Verify:** Add management-command tests proving production settings refuse by default, an override is explicit, and no privileged demo account or credentials are emitted in the protected path.
+- **Effort:** Small to Medium.
+
 ### P1 — Correct technical skill token boundaries
 
-- **Evidence:** `apps/insights/nlp/text_processing.py` strips unsupported punctuation after tokenization. A direct check of the current implementation produced `pythondjango` for `Python/Django` and `reacttypescript` for `React|TypeScript`; `CI/CD` also collapses to `cicd`. Existing preprocessing tests cover some technical terms but not these separators.
-- **Impact:** Common skill-list formatting changes feature terms and can reduce matching quality or make displayed evidence misleading. This is a concrete behavior issue, not just a missing portfolio feature.
-- **Change:** Normalize separators such as slash, pipe, and punctuation between adjacent terms before token normalization, while preserving meaningful tokens such as `C++`, `C#`, `Node.js`, and `scikit-learn`. Add tests before changing current behavior.
-- **Verify:** Expand `apps/insights/tests/test_text_processing.py` with separator and technical-token cases; confirm both normalized terms and insight evidence are useful.
+- **Evidence:** In `apps/insights/nlp/text_processing.py`, `lemmatise_token()` takes the shortest string from WordNet outputs, fallback rules, and the original. This can prefer a crude fallback (`business` → `busines`, `making` → `mak`) over a valid lemma. The same module strips unsupported punctuation after tokenization; a direct check confirmed `Python/Django` → `pythondjango`, `React|TypeScript` → `reacttypescript`, and `CI/CD` → `cicd`.
+- **Impact:** Damaged or concatenated tokens feed TF-IDF scores and explanations, undermining the matching signal even when the UI is deterministic.
+- **Change:** Use controlled POS-aware lemmatization and preserve the original token if no reliable lemma is available. Normalize separators between adjacent terms while retaining meaningful technical forms (`C++`, `C#`, `Node.js`, `scikit-learn`). Do not choose a lemma solely because it is shortest.
+- **Verify:** Expand `apps/insights/tests/test_text_processing.py` with singular `s` endings (`business`, `analysis`), inflected verbs (`making`, `testing`), slash/pipe examples, and technical-token preservation; verify output evidence remains stable.
 - **Effort:** Small.
 
 ### P1 — Add a small, reproducible evaluation for the current matcher
 
-- **Evidence:** `apps/insights/nlp/similarity.py` sets score labels using fixed cosine thresholds; tests under `apps/insights/tests/` assert algorithm behavior, but no labelled cases, baseline metric, or evaluation report was found.
-- **Impact:** The repository cannot yet substantiate that scores/rankings correspond to useful job-fit judgements. This is a major gap against both job specifications’ emphasis on defining measures and evaluating AI before/after changes.
-- **Change:** Add a small, documented, reviewed synthetic benchmark with expected pairwise ordering or match bands, an intentionally simple keyword-overlap baseline, and a script that reports results and representative errors. Keep labels explicitly heuristic; do not describe them as calibrated probabilities.
-- **Verify:** Run the evaluator from a clean setup; assert deterministic output and test the known edge cases; document how cases were created and what the metric does not establish.
+- **Evidence:** `apps/insights/nlp/similarity.py` fits `TfidfVectorizer` separately on each job/profile pair and applies fixed thresholds. `apps/insights/selectors.py` sorts and summarizes saved scores across different jobs/profiles. No labelled cases, baseline metric, or threshold validation against human judgments was found.
+- **Impact:** Pair-dependent vocabulary affects scores, so cross-job ordering and score buckets are not established as comparable. Current “match” labels may imply stronger fit evidence than has been measured.
+- **Change:** Add a small, documented, human-reviewed synthetic benchmark with within-profile pairwise ranking checks, baseline keyword overlap, threshold/error analysis, and explicit uncertainty. Until evaluation supports cross-job comparisons, present the result as lexical overlap evidence rather than a calibrated fit score.
+- **Verify:** Run the evaluator from a clean setup; assert deterministic output and test representative failure cases; document case creation and what the metrics do not establish.
+- **Effort:** Medium.
+
+### P1 — Narrow and clarify the text sources used for matching
+
+- **Evidence:** `apps/insights/services.py::build_job_source_text()` combines title, company, job description, and `JobApplication.notes`. `JobApplication` also has separate related `ApplicationNote` timeline records, which are not used by insight generation; the demo seeder stores similar note text in both paths.
+- **Impact:** Company names and private application notes can influence lexical similarity even though they are not role requirements. The two note paths also make it unclear to users which notes affect results.
+- **Change:** Use job title and description as the default match inputs; only include other sources through an explicit, user-understood option if evaluation supports them. Document the distinction between application-level notes and timeline notes, and identify which inputs are hashed/persisted.
+- **Verify:** Add source-contract tests proving the selected fields affect the result and excluded fields do not; test hash/idempotency behavior when a non-input field changes.
+- **Effort:** Small to Medium.
+
+### P1 — Bound and optimize the job application API list
+
+- **Evidence:** `apps/jobs/api/serializers.py::JobApplicationSerializer` emits `owner.email` and nested `application_notes`; `apps/jobs/api/views.py::JobApplicationListCreateAPIView.get_queryset()` returns `application_queryset_for_user()`, which filters by owner but does not `select_related()` or `prefetch_related()`. No global pagination or throttling configuration was found. Description and note fields are unbounded `TextField`s.
+- **Impact:** Listing many applications can issue repeated owner/note queries, return an unbounded response, and accept large text inputs. The endpoint is authenticated and user-scoped, which is good, but those controls do not bound cost.
+- **Change:** Add `select_related("owner")`, `prefetch_related("application_notes")`, pagination, sensible API text limits, and scoped throttling appropriate for this app. Keep ownership filtering intact.
+- **Verify:** Add query-count tests for list responses, pagination contract tests, max-length validation tests, and throttle tests; verify users still only see their own records.
+- **Effort:** Medium.
+
+### P1 — Run the production container as a non-root user and build it in CI
+
+- **Evidence:** `Dockerfile` has no `USER` directive, so Gunicorn runs as root by default. `.github/workflows/ci.yml` runs Python checks and tests but does not build the Docker image.
+- **Impact:** A process compromise has unnecessarily broad container privileges, and the deployment artifact is not checked by the main CI workflow.
+- **Change:** Create an unprivileged runtime user and grant only required file access. Add a Docker build check after `.dockerignore` is in place.
+- **Verify:** Build the image in CI, assert the runtime UID is non-zero, and start the app with injected configuration.
 - **Effort:** Medium.
 
 ### P1 — Document model purpose, data provenance, uncertainty, privacy, and failures
@@ -114,20 +151,36 @@ Checks run:
 - **Verify:** Add tests that weak input produces a stable signal while normal low similarity remains distinguishable and ownership/idempotency behavior is unchanged.
 - **Effort:** Small to Medium.
 
-### P2 — Add privacy-safe inference metadata and bounded input policy
+### P2 — Add privacy-safe inference telemetry if operational evidence warrants it
 
-- **Evidence:** Production logging is configured in `config/settings/production.py`, but `apps/insights/services.py` does not log inference duration, pipeline version, or created/reused outcome. `JobApplication.job_description` is a free-form `TextField`; there is no explicit inference input-size policy. Raw source text should not be added to logs.
-- **Impact:** If synchronous inference becomes slow or inputs unexpectedly large, maintainers have little operational evidence to diagnose it. A documented size bound also makes resource behavior easier to reason about.
-- **Change:** First measure representative input sizes and inference duration. If useful, add a conservative validation limit and structured metadata logs (version, duration, outcome, safe record identifiers) without job text, notes, keywords, or generated explanation. Keep telemetry proportionate to the current local pipeline.
-- **Verify:** Test limit behavior and capture logs in tests to ensure raw user text is absent; verify ordinary input remains synchronous and idempotent.
+- **Evidence:** Production logging is configured in `config/settings/production.py`, but `apps/insights/services.py` does not log inference duration, pipeline version, or created/reused outcome. Raw source text should not be added to logs.
+- **Impact:** If synchronous inference becomes slow, maintainers have little operational evidence to diagnose it.
+- **Change:** Measure inference duration first. If useful, add structured metadata logs (version, duration, outcome, safe record identifiers) without job text, notes, keywords, or generated explanation. Keep telemetry proportionate to the current local pipeline.
+- **Verify:** Capture logs in tests and assert raw user text is absent; verify ordinary inference remains synchronous and idempotent.
 - **Effort:** Medium.
+
+### P2 — Add account recovery and data lifecycle flows before real-user onboarding
+
+- **Evidence:** `apps/users/urls.py` exposes signup, login, logout, and profile routes only. No password recovery, account deletion, or personal-data export flow was found.
+- **Impact:** Users who lose account access have no self-service recovery, and users cannot directly retrieve or remove their tracked application data through the product.
+- **Change:** Add password reset with production email delivery, plus user-scoped export and account deletion, before onboarding real users. These are product-readiness tasks, not requirements for the current local MVP demo.
+- **Verify:** Test reset-token expiry/reuse; verify deletion cascades to applications, notes, and insights; verify exports contain only the requesting user's records.
+- **Effort:** Medium to Large.
+
+### P2 — Align the README Django badge with the pinned dependency
+
+- **Evidence:** README says Django 5.1 while `requirements.txt` pins Django 5.2.17.
+- **Impact:** The README gives contradictory stack information to a reviewer.
+- **Change:** Update the badge or derive it from a single maintained metadata source.
+- **Verify:** Compare README framework version against the direct dependency pin during documentation review.
+- **Effort:** Small.
 
 ## 6. AI/ML Lifecycle Review
 
-- **Data and preprocessing:** Text comes from job title, company, description, notes, target title/description/keywords (`apps/insights/services.py`). NLTK tokenisation/lemmatisation and a deterministic fallback live in `apps/insights/nlp/text_processing.py`. Input language, source provenance, size limits, and retention policy are not evident in the reviewed contract.
+- **Data and preprocessing:** Inference consumes application title, company, job description, and scalar `JobApplication.notes`; it does not consume timeline `ApplicationNote` records (`apps/insights/services.py`). The confirmed tokenization and lemmatization defects are described in Section 5. Input language, source provenance, size limits, and retention policy are not evident in the reviewed contract.
 - **Training:** Not applicable; there is no fitted persistent model or training dataset. `TfidfVectorizer.fit_transform` is run on each job/profile pair (`apps/insights/nlp/similarity.py`).
 - **Inference and artefacts:** Inference is local and deterministic; results persist with version/hash and term evidence (`apps/insights/models.py`). No model artefact packaging or external service contract applies.
-- **Evaluation and error analysis:** No benchmark or measured quality evidence found. This is the most relevant lifecycle gap; use a small labelled synthetic set and baseline before considering more complex representations.
+- **Evaluation and error analysis:** No benchmark or measured quality evidence found. This is the most relevant lifecycle gap; use a small reviewed synthetic set and baseline before considering more complex representations. Since each pair gets a separately fitted vectorizer, validate within-profile ranking first and avoid implying that scores are comparable across different jobs.
 - **Explainability and uncertainty:** Terms and weights are inspectable and the score is labelled, which is a useful strength. However, the thresholds are heuristic, not calibrated, and term overlap can miss synonyms, context, seniority, and negation. Add examples and interpretation guidance.
 - **Privacy and monitoring:** The service persists cleaned source text. No AI-specific structured telemetry or retention statement was identified. Since there is no external model call, per-call token cost is not applicable; runtime latency and stored text exposure still matter.
 - **Fairness:** A fairness assessment of candidate selection is not indicated because the feature compares job text to a user-authored profile and makes no hiring decision. Still, review whether language/keyword choices disadvantage users with atypical phrasing before broadening the product’s claims.
@@ -141,10 +194,13 @@ Recommended additions:
 - Proposed `apps/insights/tests/test_evaluation.py`: metric calculations, stable ordering, threshold boundaries, and known failure cases for a curated benchmark.
 - Proposed `apps/insights/tests/fixtures/insight_cases.json`: small synthetic examples with expected relative ordering and rationale, not subjective “ground truth” presented as universal.
 - Proposed `apps/insights/tests/test_input_quality.py`: empty, short, noisy, and out-of-assumption text signals if structured quality reasons are implemented.
-- Proposed Docker build verification: check final image contents for ignored local state and exercise startup with injected environment configuration.
+- Extend `apps/insights/tests/test_text_processing.py` with regression cases for singular words ending in `s`, inflected verbs, delimiters, and technical terms.
+- Proposed `apps/jobs/tests/test_seed_demo_data.py` coverage: refuse unsafe settings by default, verify opt-in behavior, and ensure the protected path does not emit credentials or create a privileged demo account.
+- Extend `apps/jobs/tests/api/test_job_application_api.py` with list pagination, query-count bounds, text validation, throttling, and ownership checks.
+- Proposed Docker verification: assert `.dockerignore` exclusions and a non-root runtime user, build the image, and smoke-start it with injected configuration. Inspect image contents to confirm local env files are absent.
+- Proposed account workflow tests: password reset, export isolation, and deletion cascade behavior if those real-user features are implemented.
 - Proposed `apps/insights/tests/test_pipeline_manifest.py`: assert version/configuration contracts if constants are centralized.
-- Proposed `config/tests/test_dockerignore.py`: assert essential exclusions, alongside an actual image-content check; a text-only ignore-file test cannot prove image contents.
-- Proposed CI workflow checks: build the Docker image after build-context exclusions are in place, and add a dependency vulnerability scan. These are separate from the focused unit-test commands run for this review.
+- Add dependency vulnerability scanning to CI; Docker build verification is covered in the preceding item.
 - Proposed Playwright smoke coverage: login and one seeded application-to-insight path. The repository pins Playwright and installs Chromium in the Docker image, but its CI workflow does not currently run browser tests; sprint shell runbooks contain manual/scripted browser verification rather than a maintained CI smoke suite.
 - Proposed API schema output or maintained schema document: the API contract exists at `docs/api-contract.md`, but no generated OpenAPI/schema artifact or schema endpoint was found. This is useful for reviewer clarity and integration, but lower priority than evaluation and the concrete tokenization issue.
 
@@ -155,7 +211,7 @@ Recommended full project verification before release: `make check` or the docume
 - Keep the existing screenshot/demo workflow and put the short AI pipeline explanation beside the top-level project summary.
 - Show one carefully chosen example with input profile, job excerpt, resulting terms/score, and a note about why the score is not a probability.
 - Link the contract, evaluation report (after one exists), setup instructions, and demo in a compact “review this project” section.
-- Replace or supplement README-only hosted screenshots with stable repository assets or fallback links so a reviewer can still understand the UI if hosted media is unavailable. Current screenshot references use GitHub user-attachment URLs.
+- Keep screenshots accessible through stable repository assets or fallback links; current README images use GitHub user-attachment URLs.
 - State plainly that this is deterministic NLP rather than an LLM/agent build. The repository can demonstrate programming, API integration, testing, documentation, versioning, and judgement about scope; it cannot demonstrate coding-assistant usage or team delivery by itself.
 - Keep existing API contract docs as the source for current routes; consider publishing a generated schema only if API use by another client is an intended product/reviewer workflow.
 - Do not add a badge claiming agentic AI, RAG, or production AI evaluation until those capabilities exist and are evidenced.
@@ -163,30 +219,35 @@ Recommended full project verification before release: `make check` or the docume
 ## 9. Recommended Roadmap
 
 1. **Close the P0 image-context risk.** Add `.dockerignore`; verify the image excludes local secrets and developer state.
-2. **Fix the demonstrated token-boundary bug.** Separate slash- and pipe-delimited skills while preserving technical terms, then add regression coverage.
-3. **Build evaluation before changing the algorithm.** Create synthetic reviewed cases, a keyword baseline, reproducible ranking/threshold metrics, and error examples. Use results to decide whether TF-IDF meets the MVP purpose.
-4. **Document accountable use and data provenance.** Add model/data cards grounded in actual code and demo/evaluation sources, then document score limits, privacy, and failure cases.
-5. **Consolidate the pipeline contract and input signals.** Centralize version/config after evaluation; add reason codes and limits only where cases support them.
-6. **Strengthen delivery evidence.** Add Docker image build and dependency scanning to CI; add a focused browser smoke path if the seeded flow is expected to be a maintained demo.
-7. **Improve portfolio presentation and API handoff.** Bring the pipeline, example, limitations, evaluation evidence, and API contract/schema into an easy review path.
-8. **Consider an LLM/agent experiment only against a defined gap.** If lexical comparison cannot solve a specific user problem, prototype it separately with a named owner, least-privilege tools, human approval for consequential actions, adversarial tests, cost/latency measures, and an evaluation gate. Otherwise preserve the simpler matcher.
+2. **Close the P0 demo seeding risk.** Guard the command so fixed-credential privileged accounts and stale-record cleanup cannot affect production accidentally.
+3. **Fix tokenization and lemmatization.** Separate delimiter-joined skills and stop the fallback from shortening valid words.
+4. **Narrow the matching sources.** Default to job title and description; make any additional user-entered text an explicit, evaluated choice.
+5. **Evaluate before making fit claims.** Compare within-profile rankings to a simple baseline and document that scores are not calibrated or proven comparable across jobs.
+6. **Bound and optimize API requests.** Add pagination, relation loading, sensible text limits, and throttles while preserving user-scoped access.
+7. **Harden and validate the image.** Run as non-root and build the image in CI; keep secrets out of build context and retain Playwright only with a clear test/runtime purpose.
+8. **Document governance and real-user readiness.** Add model/data cards, privacy and account lifecycle flows, and align stack badges with dependencies.
+9. **Polish reviewer handoff.** Keep screenshots, API contract/schema, example, limitations, and evaluation evidence easy to find.
+10. **Consider an LLM/agent experiment only against a defined gap.** If lexical comparison cannot solve a specific user problem, prototype it separately with a named owner, least-privilege tools, human approval for consequential actions, adversarial tests, cost/latency measures, and an evaluation gate. Otherwise preserve the simpler matcher.
 
 ## 10. Draft GitHub Issues
 
 ```csv
 Title,Body,Labels,Milestone
 "Exclude local secrets and development files from Docker image","Add a .dockerignore that excludes .env files, Git metadata, virtual environments, caches, coverage files, and local databases while retaining .env.example. Build and inspect the image to confirm sensitive local files are absent.","security;docker;P0","Portfolio safety"
-"Fix slash- and pipe-separated technical skill preprocessing","Normalize separators so Python/Django and React|TypeScript produce separate useful terms while preserving C++, C#, Node.js, and scikit-learn. Update preprocessing regression tests and verify matching evidence.","bug;nlp;testing;P1","AI evidence"
-"Evaluate the job matching pipeline against a reviewed baseline","Add a small synthetic benchmark, a simple keyword-overlap baseline, deterministic metrics, and representative error cases for the existing TF-IDF matcher. Document assumptions and avoid treating score labels as calibrated probabilities.","ai;evaluation;testing;P1","AI evidence"
-"Add a model card for the deterministic insight pipeline","Document nltk-tfidf-cosine-v1 intended use, inputs/outputs, heuristic score interpretation, limitations, versioning, and monitoring assumptions. State that v1 has no trained model artifact and does not predict hiring outcomes.","ai;documentation;responsible-ai;P1","AI governance"
+"Guard demo seeding against production use","Refuse to run seed_demo_data under production settings unless an explicit override is supplied. Avoid creating a production-capable demo superuser or printing credentials outside local/test, and keep stale-record deletion behind the same safeguard. Add command tests.","security;data-safety;P0","Portfolio safety"
+"Fix lemmatization and technical skill token boundaries","Use reliable POS-aware lemmatization and preserve original terms when uncertain; do not select the shortest fallback unconditionally. Split Python/Django and React|TypeScript, preserve C++, C#, Node.js and scikit-learn, and add regressions for business, making, and testing.","bug;nlp;testing;P1","AI evidence"
+"Evaluate score comparability and matching quality","Add a small reviewed synthetic benchmark, within-profile ranking checks, keyword-overlap baseline, threshold/error analysis, and documented limitations. The current TF-IDF vectorizer is fit separately for each job/profile pair, so do not imply cross-job score comparability or calibrated fit until supported by evidence.","ai;evaluation;testing;P1","AI evidence"
+"Use only appropriate job text as default matching input","Review build_job_source_text and default to job title and description; exclude company and private application-level notes unless evaluation and user-facing controls justify them. Document the separate ApplicationNote timeline path and test source/hash behavior.","ai;privacy;nlp;P1","AI evidence"
+"Paginate and optimize the job application API list","Add owner select_related and application_notes prefetch_related, configure pagination and appropriate throttling, and apply sensible API limits to free-form text fields. Add query-count, pagination, validation and ownership tests.","api;performance;security;P1","API hardening"
+"Harden the production container and validate its build in CI","Create an unprivileged runtime user and grant only required file access. Build the image in CI after .dockerignore is added, then verify a non-zero runtime UID and startup with injected configuration.","security;docker;deployment;P1","Delivery confidence"
+"Document AI purpose, privacy, and limitations","Add a model card for nltk-tfidf-cosine-v1 covering intended use, inputs/outputs, heuristic score meaning, limitations, versioning, and absence of a trained artifact. State verified text persistence/retention behavior and safe interpretation; do not imply hiring prediction.","ai;documentation;privacy;responsible-ai;P1","AI governance"
 "Document demo and evaluation data provenance","Record the source and synthetic or non-synthetic status of seeded demo and evaluation cases, fields, assumptions, privacy implications, limitations, and update process. Keep evaluation data appropriately sourced and free of real personal data unless explicitly justified.","data;documentation;privacy;P1","AI governance"
-"Document privacy and limitations of stored job matching inputs","Document which job/profile text is stored, retention/deletion behavior, supported input assumptions, common lexical matching failures, and safe interpretation of heuristic scores. Verify statements against application behavior.","ai;privacy;documentation;P1","AI evidence"
-"Clarify Trackly's deterministic NLP feature in the README","Add a concise input-to-output explanation, a representative result, explicit no-LLM/agent wording, and links to limitations and evaluation evidence. Keep claims aligned with the implemented feature.","documentation;portfolio;P1","Portfolio presentation"
-"Add Docker image build validation to CI","After adding .dockerignore, build the project image in CI and verify that the resulting image starts with environment-provided settings. Keep the workflow non-deploying.","ci;docker;deployment;P1","Delivery confidence"
-"Centralize insight pipeline configuration and identify weak input","Use one source of truth for pipeline version, thresholds, vectorizer settings, term limits, and approved phrases. After evaluation, add a stable reason for empty or insufficient input and cover the contract with tests.","ai;maintainability;testing;P2","AI evidence"
-"Add privacy-safe insight generation telemetry and input bounds","Measure current input sizes and latency, then add a justified size limit and structured inference metadata if needed. Never log raw job text, notes, keywords, or explanations; add tests for bounds and log redaction.","ai;observability;security;P2","Operational readiness"
+"Clarify Trackly's deterministic NLP feature and demo in the README","Add a concise input-to-output explanation, a representative result, explicit no-LLM/agent wording, stable screenshots or fallback links, and links to limitations and evaluation evidence. Keep claims aligned with the implemented feature.","documentation;portfolio;P1","Portfolio presentation"
+"Centralize insight pipeline configuration","Use one source of truth for pipeline version, thresholds, vectorizer settings, term limits, and approved phrases. Add contract tests and document when a behavior change requires a pipeline version update.","ai;maintainability;testing;P2","AI evidence"
+"Add privacy-safe insight generation telemetry if needed","Measure inference duration first. If operationally useful, log pipeline version, duration, and created/reused outcome with safe identifiers. Add tests proving raw job text, notes, keywords, and explanations are not logged.","ai;observability;security;P2","Operational readiness"
 "Add Python and GitHub Actions dependency vulnerability checks","Add Dependabot configuration and a CI vulnerability scan for pinned Python dependencies and GitHub Actions. Document how findings are triaged; do not claim the current dependency set is vulnerable without scan evidence.","security;dependencies;ci;P2","Delivery confidence"
-"Add a maintained Playwright demo smoke test","Use the existing Playwright setup to automate login and a seeded application-to-insight browser flow. Keep the test deterministic and run it in a documented local or CI path.","testing;browser;e2e;P2","Delivery confidence"
+"Add a maintained Playwright demo smoke test","Automate login and a seeded application-to-insight browser flow in a documented test path. Keep it deterministic; move Playwright/Chromium out of the production image if they are only needed for tests.","testing;browser;e2e;P2","Delivery confidence"
 "Publish a machine-readable API schema","Expose or generate an OpenAPI schema for the authenticated job and insight endpoints, including example insight request/response and ownership/auth behavior. Keep docs/api-contract.md aligned with the schema.","api;documentation;P2","Portfolio presentation"
-"Keep portfolio screenshots available to repository reviewers","Store or link to stable UI screenshots and retain fallback text links for the README's current GitHub user-attachment media. Confirm links render in a fresh browser without a signed-in GitHub session.","documentation;portfolio;P2","Portfolio presentation"
+"Add account recovery and user data lifecycle flows","Before onboarding real users, add password reset with production email delivery, user-scoped export, and account deletion. Test token expiry/reuse, deletion cascades, and export ownership.","accounts;privacy;product;P2","Product readiness"
+"Align the README Django badge with the pinned version","Update the README Django badge from 5.1 to match requirements.txt, or generate the displayed version from a single maintained metadata source.","documentation;maintenance;P2","Portfolio presentation"
 ```
