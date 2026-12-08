@@ -83,16 +83,16 @@ Checks run:
 
 - **Evidence:** In `apps/insights/nlp/text_processing.py`, `lemmatise_token()` takes the shortest string from WordNet outputs, fallback rules, and the original. This can prefer a crude fallback (`business` → `busines`, `making` → `mak`) over a valid lemma. The same module strips unsupported punctuation after tokenization; a direct check confirmed `Python/Django` → `pythondjango`, `React|TypeScript` → `reacttypescript`, and `CI/CD` → `cicd`.
 - **Impact:** Damaged or concatenated tokens feed TF-IDF scores and explanations, undermining the matching signal even when the UI is deterministic.
-- **Change:** Use controlled POS-aware lemmatization and preserve the original token if no reliable lemma is available. Normalize separators between adjacent terms while retaining meaningful technical forms (`C++`, `C#`, `Node.js`, `scikit-learn`). Do not choose a lemma solely because it is shortest.
-- **Verify:** Expand `apps/insights/tests/test_text_processing.py` with singular `s` endings (`business`, `analysis`), inflected verbs (`making`, `testing`), slash/pipe examples, and technical-token preservation; verify output evidence remains stable.
+- **Change:** Use WordNet lemmatization when its data is available and invoke fallback rules only when WordNet raises `LookupError`; preserve the original token when uncertain. Normalize separators between adjacent terms while retaining meaningful technical forms (`C++`, `C#`, `Node.js`, `scikit-learn`). Do not choose a lemma solely because it is shortest.
+- **Verify:** Expand `apps/insights/tests/test_text_processing.py` with singular `s` endings (`business`, `analysis`), inflected verbs (`making`, `testing`), slash/pipe examples, acronym/technical-token preservation, and Unicode inputs. Document supported language assumptions rather than implying multilingual support.
 - **Effort:** Small.
 
 ### P1 — Add a small, reproducible evaluation for the current matcher
 
 - **Evidence:** `apps/insights/nlp/similarity.py` fits `TfidfVectorizer` separately on each job/profile pair and applies fixed thresholds. `apps/insights/selectors.py` sorts and summarizes saved scores across different jobs/profiles. No labelled cases, baseline metric, or threshold validation against human judgments was found.
 - **Impact:** Pair-dependent vocabulary affects scores, so cross-job ordering and score buckets are not established as comparable. Current “match” labels may imply stronger fit evidence than has been measured.
-- **Change:** Add a small, documented, human-reviewed synthetic benchmark with within-profile pairwise ranking checks, baseline keyword overlap, threshold/error analysis, and explicit uncertainty. Until evaluation supports cross-job comparisons, present the result as lexical overlap evidence rather than a calibrated fit score.
-- **Verify:** Run the evaluator from a clean setup; assert deterministic output and test representative failure cases; document case creation and what the metrics do not establish.
+- **Change:** Add a small, documented benchmark with within-profile pairwise ranking checks, baseline keyword overlap, threshold/error analysis, and explicit uncertainty. Include boilerplate-heavy and short descriptions, acronyms, Unicode, and changed preprocessing versions. Use synthetic cases by default; use user-labeled examples only when voluntarily supplied with clear consent and safe handling. Until evaluation supports stronger claims, present results as lexical overlap evidence rather than calibrated fit scores.
+- **Verify:** Run the evaluator from a clean setup; assert deterministic output and test representative false positives/negatives; document case provenance and what the metrics do not establish.
 - **Effort:** Medium.
 
 ### P1 — Narrow and clarify the text sources used for matching
@@ -103,12 +103,20 @@ Checks run:
 - **Verify:** Add source-contract tests proving the selected fields affect the result and excluded fields do not; test hash/idempotency behavior when a non-input field changes.
 - **Effort:** Small to Medium.
 
-### P1 — Bound and optimize the job application API list
+### P1 — Optimize and paginate the job application API list
 
-- **Evidence:** `apps/jobs/api/serializers.py::JobApplicationSerializer` emits `owner.email` and nested `application_notes`; `apps/jobs/api/views.py::JobApplicationListCreateAPIView.get_queryset()` returns `application_queryset_for_user()`, which filters by owner but does not `select_related()` or `prefetch_related()`. No global pagination or throttling configuration was found. Description and note fields are unbounded `TextField`s.
-- **Impact:** Listing many applications can issue repeated owner/note queries, return an unbounded response, and accept large text inputs. The endpoint is authenticated and user-scoped, which is good, but those controls do not bound cost.
-- **Change:** Add `select_related("owner")`, `prefetch_related("application_notes")`, pagination, sensible API text limits, and scoped throttling appropriate for this app. Keep ownership filtering intact.
-- **Verify:** Add query-count tests for list responses, pagination contract tests, max-length validation tests, and throttle tests; verify users still only see their own records.
+- **Evidence:** `apps/jobs/api/serializers.py::JobApplicationSerializer` emits `owner.email` and nested `application_notes`; `apps/jobs/api/views.py::JobApplicationListCreateAPIView.get_queryset()` returns `application_queryset_for_user()`, which filters by owner but does not `select_related()` or `prefetch_related()`. No pagination configuration was found.
+- **Impact:** Listing many applications can issue repeated owner/note queries and return an unbounded response. The endpoint is authenticated and user-scoped, but those controls do not bound response size or query count.
+- **Change:** Add `select_related("owner")`, `prefetch_related("application_notes")`, and pagination. Keep ownership filtering intact.
+- **Verify:** Add query-count and pagination contract tests; verify users still only see their own records.
+- **Effort:** Medium.
+
+### P1 — Bound and rate-limit synchronous insight generation
+
+- **Evidence:** Job descriptions, profile descriptions, and notes are free-form text fields without clear length limits. Browser and API insight-generation views call the service synchronously and have no endpoint-specific throttling. Empty processed text currently returns a zero score labeled “Low match.”
+- **Impact:** Very large or repeated requests can consume CPU, while missing or insufficient text can appear to be a meaningful negative match.
+- **Change:** Set sensible input limits across forms and API serializers, add rate limits to insight-generation entry points, and show an “Add a job description to compare” or equivalent insufficient-input state instead of a low score when there is not enough text.
+- **Verify:** Test maximum lengths and rate limits at each entry point; verify empty/short inputs return the insufficient-input state and ordinary low-overlap inputs remain distinguishable.
 - **Effort:** Medium.
 
 ### P1 — Run the production container as a non-root user and build it in CI
@@ -143,13 +151,29 @@ Checks run:
 - **Verify:** Add contract tests for version, thresholds, vectorizer settings, term limits, and phrase policy; ensure changed behavior has an explicit versioning decision.
 - **Effort:** Small to Medium.
 
-### P2 — Add structured failure signals for weak input
+### P2 — Skip TF-IDF scoring when an unchanged insight already exists
 
-- **Evidence:** `apps/insights/nlp/similarity.py` returns a zero score and generic “Low match” result when either processed input is empty. There is no explicit signal that the input was insufficient.
-- **Impact:** A user or downstream client may read missing/weak source text as a meaningful poor match.
-- **Change:** After evaluating representative sparse inputs, return a stable input-quality reason such as `LOW_TEXT_SIGNAL` for empty or insufficient text. Preserve API compatibility intentionally.
-- **Verify:** Add tests that weak input produces a stable signal while normal low similarity remains distinguishable and ownership/idempotency behavior is unchanged.
-- **Effort:** Small to Medium.
+- **Evidence:** `apps/insights/services.py::generate_job_insight()` calls `analyse_text_similarity()` before `JobInsight.objects.update_or_create()`, so repeated requests for unchanged inputs still preprocess and fit the vectorizer before reuse is discovered.
+- **Impact:** Idempotent persistence avoids duplicate records but currently does not avoid repeated inference work.
+- **Change:** Normalize the job/profile inputs once, compute the source hash, and return a matching stored insight before vectorization when one exists. Keep the pipeline-version check in the cache key.
+- **Verify:** Add a service test proving the scorer is not called on a cache hit and that changed text or pipeline version still triggers fresh analysis.
+- **Effort:** Medium.
+
+### P2 — Add next-action dates and in-app follow-up reminders
+
+- **Evidence:** `JobApplication` has workflow status and applied date but no next-action or due-date field. `apps/dashboard/services.py` counts screening applications as “follow-ups,” and the landing page describes deadlines and visible next actions.
+- **Impact:** Users can record status and notes, but cannot schedule the next step or distinguish due/overdue follow-ups. Some public-facing copy describes behavior the domain model does not currently support.
+- **Change:** Add an optional next action and due date, show due-soon and overdue items in the user dashboard, and provide an in-app reminder. Add email reminders only if the workflow proves useful; otherwise revise the landing copy to match implemented behavior.
+- **Verify:** Test date validation, due/overdue filtering, user ownership, and dashboard empty/upcoming states.
+- **Effort:** Medium.
+
+### P2 — Prototype source-grounded requirement extraction with user correction
+
+- **Evidence:** Trackly currently compares raw job text and target-profile text using TF-IDF; it does not extract must-have/nice-to-have requirements or cite source passages.
+- **Impact:** A user-authored, corrected requirements list could make comparison more specific and easier to audit than whole-document lexical overlap.
+- **Change:** Prototype extraction that proposes requirement type and short source quote, lets the user edit/accept it, and keeps extracted items out of scoring until confirmed. Start with the simplest suitable approach; any external provider call must be clearly disclosed and user-approved.
+- **Verify:** Evaluate extraction against reviewed examples for coverage, incorrect classifications, and quote fidelity; test that edits are respected and unconfirmed output does not change scores.
+- **Effort:** Medium.
 
 ### P2 — Add privacy-safe inference telemetry if operational evidence warrants it
 
@@ -194,9 +218,13 @@ Recommended additions:
 - Proposed `apps/insights/tests/test_evaluation.py`: metric calculations, stable ordering, threshold boundaries, and known failure cases for a curated benchmark.
 - Proposed `apps/insights/tests/fixtures/insight_cases.json`: small synthetic examples with expected relative ordering and rationale, not subjective “ground truth” presented as universal.
 - Proposed `apps/insights/tests/test_input_quality.py`: empty, short, noisy, and out-of-assumption text signals if structured quality reasons are implemented.
-- Extend `apps/insights/tests/test_text_processing.py` with regression cases for singular words ending in `s`, inflected verbs, delimiters, and technical terms.
+- Extend `apps/insights/tests/test_text_processing.py` with regression cases for singular words ending in `s`, inflected verbs, delimiters, acronyms, Unicode, and technical terms; document language support rather than imply multilingual coverage.
+- Extend `apps/insights/tests/test_services.py` to prove unchanged inputs return before the scorer runs and changed inputs or pipeline versions trigger fresh analysis.
+- Add form/API/view tests for inference text limits, endpoint rate limits, and insufficient-input display. Keep ordinary low-overlap results distinct from unscorable inputs.
+- For the requirement-extraction prototype, test source quote fidelity, user edits, and that unconfirmed requirements never affect matching.
+- For next-action dates, test due/overdue dashboard states, ownership, and date validation.
 - Proposed `apps/jobs/tests/test_seed_demo_data.py` coverage: refuse unsafe settings by default, verify opt-in behavior, and ensure the protected path does not emit credentials or create a privileged demo account.
-- Extend `apps/jobs/tests/api/test_job_application_api.py` with list pagination, query-count bounds, text validation, throttling, and ownership checks.
+- Extend `apps/jobs/tests/api/test_job_application_api.py` with list pagination, query-count bounds, and ownership checks.
 - Proposed Docker verification: assert `.dockerignore` exclusions and a non-root runtime user, build the image, and smoke-start it with injected configuration. Inspect image contents to confirm local env files are absent.
 - Proposed account workflow tests: password reset, export isolation, and deletion cascade behavior if those real-user features are implemented.
 - Proposed `apps/insights/tests/test_pipeline_manifest.py`: assert version/configuration contracts if constants are centralized.
@@ -214,20 +242,23 @@ Recommended full project verification before release: `make check` or the docume
 - Keep screenshots accessible through stable repository assets or fallback links; current README images use GitHub user-attachment URLs.
 - State plainly that this is deterministic NLP rather than an LLM/agent build. The repository can demonstrate programming, API integration, testing, documentation, versioning, and judgement about scope; it cannot demonstrate coding-assistant usage or team delivery by itself.
 - Keep existing API contract docs as the source for current routes; consider publishing a generated schema only if API use by another client is an intended product/reviewer workflow.
+- Preserve the existing dashboard empty-state guidance, which already directs new users to create a target profile, open an application, and generate the first insight. A separate onboarding wizard is not justified by this review alone.
 - Do not add a badge claiming agentic AI, RAG, or production AI evaluation until those capabilities exist and are evidenced.
 
 ## 9. Recommended Roadmap
 
 1. **Close the P0 image-context risk.** Add `.dockerignore`; verify the image excludes local secrets and developer state.
 2. **Close the P0 demo seeding risk.** Guard the command so fixed-credential privileged accounts and stale-record cleanup cannot affect production accidentally.
-3. **Fix tokenization and lemmatization.** Separate delimiter-joined skills and stop the fallback from shortening valid words.
-4. **Narrow the matching sources.** Default to job title and description; make any additional user-entered text an explicit, evaluated choice.
-5. **Evaluate before making fit claims.** Compare within-profile rankings to a simple baseline and document that scores are not calibrated or proven comparable across jobs.
-6. **Bound and optimize API requests.** Add pagination, relation loading, sensible text limits, and throttles while preserving user-scoped access.
-7. **Harden and validate the image.** Run as non-root and build the image in CI; keep secrets out of build context and retain Playwright only with a clear test/runtime purpose.
-8. **Document governance and real-user readiness.** Add model/data cards, privacy and account lifecycle flows, and align stack badges with dependencies.
-9. **Polish reviewer handoff.** Keep screenshots, API contract/schema, example, limitations, and evaluation evidence easy to find.
-10. **Consider an LLM/agent experiment only against a defined gap.** If lexical comparison cannot solve a specific user problem, prototype it separately with a named owner, least-privilege tools, human approval for consequential actions, adversarial tests, cost/latency measures, and an evaluation gate. Otherwise preserve the simpler matcher.
+3. **Fix tokenization and lemmatization.** Separate delimiter-joined skills and stop the fallback from shortening valid words; document supported language assumptions.
+4. **Bound synchronous inference and clarify weak input.** Set form/API limits, rate-limit generation, and show insufficient source text instead of a misleading low score.
+5. **Narrow the matching sources.** Default to job title and description; make any additional user-entered text an explicit, evaluated choice.
+6. **Evaluate before making fit claims.** Compare within-profile rankings to a simple baseline and document that scores are not calibrated or proven comparable across jobs.
+7. **Optimize the API and inference paths.** Paginate and prefetch API list relations; skip TF-IDF scoring on unchanged insight cache hits.
+8. **Harden and validate the image.** Run as non-root and build the image in CI; keep secrets out of build context and retain Playwright only with a clear test/runtime purpose.
+9. **Address user value and governance.** Add model/data cards and account lifecycle work; consider next-action reminders as a focused product enhancement.
+10. **Polish reviewer handoff.** Keep screenshots, API contract/schema, example, limitations, and evaluation evidence easy to find.
+11. **Explore requirements extraction only after the baseline.** Keep extracted requirements user-editable and out of scoring until confirmed; require evidence fidelity and consent for any external provider.
+12. **Consider other LLM/agent work only against a defined gap.** If lexical comparison cannot solve a specific user problem, prototype it separately with a named owner, least-privilege tools, human approval for consequential actions, adversarial tests, cost/latency measures, and an evaluation gate. Otherwise preserve the simpler matcher.
 
 ## 10. Draft GitHub Issues
 
@@ -235,15 +266,19 @@ Recommended full project verification before release: `make check` or the docume
 Title,Body,Labels,Milestone
 "Exclude local secrets and development files from Docker image","Add a .dockerignore that excludes .env files, Git metadata, virtual environments, caches, coverage files, and local databases while retaining .env.example. Build and inspect the image to confirm sensitive local files are absent.","security;docker;P0","Portfolio safety"
 "Guard demo seeding against production use","Refuse to run seed_demo_data under production settings unless an explicit override is supplied. Avoid creating a production-capable demo superuser or printing credentials outside local/test, and keep stale-record deletion behind the same safeguard. Add command tests.","security;data-safety;P0","Portfolio safety"
-"Fix lemmatization and technical skill token boundaries","Use reliable POS-aware lemmatization and preserve original terms when uncertain; do not select the shortest fallback unconditionally. Split Python/Django and React|TypeScript, preserve C++, C#, Node.js and scikit-learn, and add regressions for business, making, and testing.","bug;nlp;testing;P1","AI evidence"
-"Evaluate score comparability and matching quality","Add a small reviewed synthetic benchmark, within-profile ranking checks, keyword-overlap baseline, threshold/error analysis, and documented limitations. The current TF-IDF vectorizer is fit separately for each job/profile pair, so do not imply cross-job score comparability or calibrated fit until supported by evidence.","ai;evaluation;testing;P1","AI evidence"
+"Fix lemmatization and technical skill token boundaries","Use WordNet lemmas when available and fallback rules only when its data is unavailable; preserve the original when uncertain. Split Python/Django and React|TypeScript, preserve technical terms, and add regressions for business, making, acronyms, Unicode, and the declared language assumptions.","bug;nlp;testing;P1","AI evidence"
+"Evaluate score comparability and matching quality","Add a reviewed benchmark with within-profile ranking checks, a keyword baseline, threshold/error analysis, and cases for boilerplate, short text, acronyms, Unicode, and preprocessing versions. Use synthetic data by default; use user-labeled examples only with clear consent. Do not imply calibrated fit or cross-job comparability without evidence.","ai;evaluation;testing;P1","AI evidence"
 "Use only appropriate job text as default matching input","Review build_job_source_text and default to job title and description; exclude company and private application-level notes unless evaluation and user-facing controls justify them. Document the separate ApplicationNote timeline path and test source/hash behavior.","ai;privacy;nlp;P1","AI evidence"
-"Paginate and optimize the job application API list","Add owner select_related and application_notes prefetch_related, configure pagination and appropriate throttling, and apply sensible API limits to free-form text fields. Add query-count, pagination, validation and ownership tests.","api;performance;security;P1","API hardening"
+"Paginate and optimize the job application API list","Add owner select_related and application_notes prefetch_related and configure pagination. Add query-count, pagination, and ownership tests while retaining user-scoped filtering.","api;performance;P1","API hardening"
+"Bound and rate-limit synchronous insight generation","Set sensible job/profile text limits across forms and API serializers, rate-limit insight-generation entry points, and return a clear insufficient-input state instead of a zero Low match for empty or too-short text. Test each entry point and preserve normal low-overlap results.","ai;api;security;validation;P1","Inference safety"
 "Harden the production container and validate its build in CI","Create an unprivileged runtime user and grant only required file access. Build the image in CI after .dockerignore is added, then verify a non-zero runtime UID and startup with injected configuration.","security;docker;deployment;P1","Delivery confidence"
 "Document AI purpose, privacy, and limitations","Add a model card for nltk-tfidf-cosine-v1 covering intended use, inputs/outputs, heuristic score meaning, limitations, versioning, and absence of a trained artifact. State verified text persistence/retention behavior and safe interpretation; do not imply hiring prediction.","ai;documentation;privacy;responsible-ai;P1","AI governance"
 "Document demo and evaluation data provenance","Record the source and synthetic or non-synthetic status of seeded demo and evaluation cases, fields, assumptions, privacy implications, limitations, and update process. Keep evaluation data appropriately sourced and free of real personal data unless explicitly justified.","data;documentation;privacy;P1","AI governance"
-"Clarify Trackly's deterministic NLP feature and demo in the README","Add a concise input-to-output explanation, a representative result, explicit no-LLM/agent wording, stable screenshots or fallback links, and links to limitations and evaluation evidence. Keep claims aligned with the implemented feature.","documentation;portfolio;P1","Portfolio presentation"
+"Clarify Trackly's deterministic NLP feature and demo in the README","Add a concise input-to-output explanation, a representative result, explicit no-LLM/agent wording, stable screenshots or fallback links, and links to limitations and evaluation evidence. Keep claims aligned with implementation and point detailed deployment/verification instructions to the existing docs.","documentation;portfolio;P1","Portfolio presentation"
 "Centralize insight pipeline configuration","Use one source of truth for pipeline version, thresholds, vectorizer settings, term limits, and approved phrases. Add contract tests and document when a behavior change requires a pipeline version update.","ai;maintainability;testing;P2","AI evidence"
+"Return unchanged insights before repeating TF-IDF scoring","Normalize inputs and compute the source hash once, then return the matching stored insight before fitting TF-IDF when application, profile, hash, and pipeline version are unchanged. Test cache hits skip scoring and changed versions/sources still re-run analysis.","ai;performance;testing;P2","Inference efficiency"
+"Add next-action dates and in-app follow-up reminders","Add an optional next action and due date, surface upcoming/overdue items in the dashboard, and add an in-app reminder. If this feature is out of scope, revise landing-page copy that currently promises visible deadlines and next actions. Defer email reminders until validated.","product;dashboard;follow-up;P2","Product value"
+"Prototype user-correctable job requirement extraction","Prototype must-have/nice-to-have extraction with short source quotes and user edit/accept controls. Keep unconfirmed items out of scoring; evaluate quote fidelity and errors. If an external provider is used, get user approval, treat source text as untrusted, validate the response schema and quotes, and set timeouts/retry bounds.","ai;nlp;human-review;P2","AI exploration"
 "Add privacy-safe insight generation telemetry if needed","Measure inference duration first. If operationally useful, log pipeline version, duration, and created/reused outcome with safe identifiers. Add tests proving raw job text, notes, keywords, and explanations are not logged.","ai;observability;security;P2","Operational readiness"
 "Add Python and GitHub Actions dependency vulnerability checks","Add Dependabot configuration and a CI vulnerability scan for pinned Python dependencies and GitHub Actions. Document how findings are triaged; do not claim the current dependency set is vulnerable without scan evidence.","security;dependencies;ci;P2","Delivery confidence"
 "Add a maintained Playwright demo smoke test","Automate login and a seeded application-to-insight browser flow in a documented test path. Keep it deterministic; move Playwright/Chromium out of the production image if they are only needed for tests.","testing;browser;e2e;P2","Delivery confidence"
