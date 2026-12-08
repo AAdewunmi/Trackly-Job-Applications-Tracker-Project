@@ -8,7 +8,7 @@ Role specifications considered: FDM Agentic Engineering and Build Capability Gra
 
 Trackly is a Django job-application tracker with a user-owned job matching feature built from NLTK preprocessing, scikit-learn TF-IDF, and cosine similarity. It demonstrates solid applied software engineering and a small, inspectable NLP inference path: a service boundary, persisted/versioned results, deterministic evidence terms, browser and API integration, and substantial tests. The documentation clearly says it does not call an LLM, train on user data, or claim hiring probability.
 
-This is credible evidence of a practical, explainable NLP feature and production-minded web development. It is not yet evidence of LLM/agent construction, prompt/tool security, RAG with a knowledge store, or evaluation against labelled examples. Those are central to both supplied graduate role descriptions, so the portfolio fit is partial. The strongest next step is to repair preprocessing, narrow and evaluate the matching signal, then clearly explain its limits. The review also found a production-risky demo seeder, an unbounded/N+1-prone application API list, and a root-running container. Do not add an agent or LLM merely to match keywords.
+This is credible evidence of a practical, explainable NLP feature and production-minded web development. It is not yet evidence of LLM/agent construction, prompt/tool security, RAG with a knowledge store, or evaluation against labelled examples. Those are central to both supplied graduate role descriptions, so the portfolio fit is partial. The strongest engineering next steps are to repair preprocessing, narrow and evaluate the matching signal, then clearly explain its limits. For product value, prioritize next-action dates and in-app follow-up reminders as the next feature after the high-priority safety and inference safeguards. The review also found a production-risky demo seeder, an unbounded/N+1-prone application API list, and a root-running container. Do not add an agent or LLM merely to match keywords.
 
 Before presenting the repository, fix the Docker build-context exposure risk: `Dockerfile` copies the entire context, `.env` exists locally, and there is no `.dockerignore`.
 
@@ -119,6 +119,14 @@ Checks run:
 - **Verify:** Test maximum lengths and rate limits at each entry point; verify empty/short inputs return the insufficient-input state and ordinary low-overlap inputs remain distinguishable.
 - **Effort:** Medium.
 
+### P1 — Add next-action dates and in-app follow-up reminders
+
+- **Evidence:** `JobApplication` has workflow status and applied date but no next-action or due-date field. `apps/dashboard/services.py` counts screening applications as “follow-ups,” while landing-page copy describes deadlines and visible next actions. The dashboard therefore cannot show a user's actual due or overdue follow-ups.
+- **Impact:** Users can record status and notes, but Trackly cannot help them decide what to do next or keep a follow-up from slipping.
+- **Change:** Add an optional next action and due date per application; show upcoming and overdue items on the dashboard and in an in-app reminder surface. Let users update, complete, or clear an action. Start with in-app reminders; consider email only as an explicit opt-in after the workflow is validated.
+- **Verify:** Test date validation, due/overdue filtering, ownership, completion/clearing, and dashboard empty/upcoming states. Keep dates consistent with the user's configured/local date behavior.
+- **Effort:** Medium.
+
 ### P1 — Run the production container as a non-root user and build it in CI
 
 - **Evidence:** `Dockerfile` has no `USER` directive, so Gunicorn runs as root by default. `.github/workflows/ci.yml` runs Python checks and tests but does not build the Docker image.
@@ -159,14 +167,6 @@ Checks run:
 - **Verify:** Add a service test proving the scorer is not called on a cache hit and that changed text or pipeline version still triggers fresh analysis.
 - **Effort:** Medium.
 
-### P2 — Add next-action dates and in-app follow-up reminders
-
-- **Evidence:** `JobApplication` has workflow status and applied date but no next-action or due-date field. `apps/dashboard/services.py` counts screening applications as “follow-ups,” and the landing page describes deadlines and visible next actions.
-- **Impact:** Users can record status and notes, but cannot schedule the next step or distinguish due/overdue follow-ups. Some public-facing copy describes behavior the domain model does not currently support.
-- **Change:** Add an optional next action and due date, show due-soon and overdue items in the user dashboard, and provide an in-app reminder. Add email reminders only if the workflow proves useful; otherwise revise the landing copy to match implemented behavior.
-- **Verify:** Test date validation, due/overdue filtering, user ownership, and dashboard empty/upcoming states.
-- **Effort:** Medium.
-
 ### P2 — Prototype source-grounded requirement extraction with user correction
 
 - **Evidence:** Trackly currently compares raw job text and target-profile text using TF-IDF; it does not extract must-have/nice-to-have requirements or cite source passages.
@@ -174,6 +174,46 @@ Checks run:
 - **Change:** Prototype extraction that proposes requirement type and short source quote, lets the user edit/accept it, and keeps extracted items out of scoring until confirmed. Start with the simplest suitable approach; any external provider call must be clearly disclosed and user-approved.
 - **Verify:** Evaluate extraction against reviewed examples for coverage, incorrect classifications, and quote fidelity; test that edits are respected and unconfirmed output does not change scores.
 - **Effort:** Medium.
+
+### P2 — Guide new users to their first application comparison
+
+- **Evidence:** The dashboard empty state already tells users to create a target profile, open an application, and generate an insight, but it does not present a state-aware sequence of direct next steps.
+- **Impact:** New users may have to move between sections and infer which step is missing before they see Trackly's first useful result.
+- **Change:** Build on the existing empty state with a compact, state-aware path through target profile creation, adding one application, and generating the first comparison. Derive completed steps from existing records; keep navigation flexible and avoid a forced multi-page wizard.
+- **Verify:** Test each step for a new account and partially completed accounts, ensure each action opens the correct form or comparison, and confirm users can leave and resume without losing data.
+- **Effort:** Small to Medium.
+
+### P2 — Capture job postings from pasted text with user review
+
+- **Evidence:** `JobApplicationForm` accepts title, company, source URL, and description as separate manual fields; no posting parser or capture workflow was found.
+- **Impact:** Manually transferring role details adds friction and can leave descriptions incomplete, which also weakens later comparison.
+- **Change:** Let users paste a posting and save its source URL. Propose a title, company, and description for review and editing before saving. Keep extraction assistive and use only supplied text; do not fetch job-board pages or build broad scraping in this feature.
+- **Verify:** Cover varied and incomplete posting formats, user edits, missing fields, URL validation, and that no record is saved until the user confirms it.
+- **Effort:** Medium.
+
+### P2 — Record application status changes and key events
+
+- **Evidence:** `JobApplication` stores the current status and timestamps, while `ApplicationNote` stores free-text notes; there is no structured status history or event model.
+- **Impact:** Users cannot review how an application progressed or calculate time spent in each stage reliably.
+- **Change:** Record status transitions and key user-entered events such as application sent, recruiter contacted, interview booked, and offer received. Show them in a chronological application timeline with event date and optional note; derive time-in-stage from recorded transitions.
+- **Verify:** Test automatic status-transition events, manual events, chronological ordering, edits where supported, ownership isolation, and time-in-stage calculations.
+- **Effort:** Medium.
+
+### P2 — Collect feedback on comparison evidence
+
+- **Evidence:** Insight results expose overlapping and missing terms, but no user feedback action for useful or misleading evidence was found.
+- **Impact:** Trackly has no direct signal about whether its explanations help users, and cannot systematically prioritize matching errors.
+- **Change:** Let users mark comparison evidence or terms as useful or misleading, with an optional concise reason. Keep feedback tied to the user's insight and do not silently use private feedback as training data; use voluntarily contributed, reviewed examples for evaluation.
+- **Verify:** Test feedback ownership, edits/removal, useful/misleading states, and that feedback does not change scores unless a separately evaluated change is introduced.
+- **Effort:** Small to Medium.
+
+### P2 — Add search and filters to the application list
+
+- **Evidence:** `application_list()` currently renders the user-scoped application queryset without search or filter parameters. The insight list has filters, but the application list does not.
+- **Impact:** Finding a role by company, title, or pipeline status gets harder as users track more applications.
+- **Change:** Add user-scoped search by title/company and filters for status. Once next-action dates exist, consider due/overdue filtering and reminders by status. Preserve filters in pagination and provide a clear reset state.
+- **Verify:** Test combined filters, empty results, pagination, query-string persistence, and that one user's search cannot return another user's records.
+- **Effort:** Small to Medium.
 
 ### P2 — Add privacy-safe inference telemetry if operational evidence warrants it
 
@@ -223,6 +263,10 @@ Recommended additions:
 - Add form/API/view tests for inference text limits, endpoint rate limits, and insufficient-input display. Keep ordinary low-overlap results distinct from unscorable inputs.
 - For the requirement-extraction prototype, test source quote fidelity, user edits, and that unconfirmed requirements never affect matching.
 - For next-action dates, test due/overdue dashboard states, ownership, and date validation.
+- For first-use guidance, test new and partially completed accounts at each step and verify direct links to profile, application, and first comparison.
+- For posting capture, test extraction proposals, manual edits, incomplete text, source URL handling, and explicit confirmation before persistence; verify no page fetching is introduced.
+- For application history, test automatic status transitions, structured events, event ordering, ownership, and time-in-stage calculations.
+- For comparison feedback and application filters, test ownership boundaries, persistence, query-state behavior, and that feedback does not silently alter matcher results.
 - Proposed `apps/jobs/tests/test_seed_demo_data.py` coverage: refuse unsafe settings by default, verify opt-in behavior, and ensure the protected path does not emit credentials or create a privileged demo account.
 - Extend `apps/jobs/tests/api/test_job_application_api.py` with list pagination, query-count bounds, and ownership checks.
 - Proposed Docker verification: assert `.dockerignore` exclusions and a non-root runtime user, build the image, and smoke-start it with injected configuration. Inspect image contents to confirm local env files are absent.
@@ -242,30 +286,38 @@ Recommended full project verification before release: `make check` or the docume
 - Keep screenshots accessible through stable repository assets or fallback links; current README images use GitHub user-attachment URLs.
 - State plainly that this is deterministic NLP rather than an LLM/agent build. The repository can demonstrate programming, API integration, testing, documentation, versioning, and judgement about scope; it cannot demonstrate coding-assistant usage or team delivery by itself.
 - Keep existing API contract docs as the source for current routes; consider publishing a generated schema only if API use by another client is an intended product/reviewer workflow.
-- Preserve the existing dashboard empty-state guidance, which already directs new users to create a target profile, open an application, and generate the first insight. A separate onboarding wizard is not justified by this review alone.
+- Preserve the existing dashboard empty-state guidance and evolve it into a state-aware sequence of direct actions. The goal is a shorter route to the first comparison, not a forced onboarding wizard.
+- Keep job capture user-reviewed: accept pasted posting text and an optional URL, show proposed fields before save, and defer broad job-board scraping.
+- Treat application history and comparison feedback as product evidence: capture events and corrections transparently, and do not use private user data for model training without explicit consent and a separate evaluation plan.
 - Do not add a badge claiming agentic AI, RAG, or production AI evaluation until those capabilities exist and are evidenced.
 
 ## 9. Recommended Roadmap
 
-1. **Close the P0 image-context risk.** Add `.dockerignore`; verify the image excludes local secrets and developer state.
-2. **Close the P0 demo seeding risk.** Guard the command so fixed-credential privileged accounts and stale-record cleanup cannot affect production accidentally.
-3. **Fix tokenization and lemmatization.** Separate delimiter-joined skills and stop the fallback from shortening valid words; document supported language assumptions.
-4. **Bound synchronous inference and clarify weak input.** Set form/API limits, rate-limit generation, and show insufficient source text instead of a misleading low score.
-5. **Narrow the matching sources.** Default to job title and description; make any additional user-entered text an explicit, evaluated choice.
-6. **Evaluate before making fit claims.** Compare within-profile rankings to a simple baseline and document that scores are not calibrated or proven comparable across jobs.
-7. **Optimize the API and inference paths.** Paginate and prefetch API list relations; skip TF-IDF scoring on unchanged insight cache hits.
-8. **Harden and validate the image.** Run as non-root and build the image in CI; keep secrets out of build context and retain Playwright only with a clear test/runtime purpose.
-9. **Address user value and governance.** Add model/data cards and account lifecycle work; consider next-action reminders as a focused product enhancement.
-10. **Polish reviewer handoff.** Keep screenshots, API contract/schema, example, limitations, and evaluation evidence easy to find.
-11. **Explore requirements extraction only after the baseline.** Keep extracted requirements user-editable and out of scoring until confirmed; require evidence fidelity and consent for any external provider.
-12. **Consider other LLM/agent work only against a defined gap.** If lexical comparison cannot solve a specific user problem, prototype it separately with a named owner, least-privilege tools, human approval for consequential actions, adversarial tests, cost/latency measures, and an evaluation gate. Otherwise preserve the simpler matcher.
+1. **Close the two P0 safety gaps.** Exclude local files from the Docker context, then guard demo seeding so credentials and stale-record cleanup cannot affect production accidentally.
+2. **Fix the matching pipeline's correctness and input contract.** Repair token boundaries and lemmatization, bound and rate-limit synchronous inference, and default matching to job title and description.
+3. **Validate what the score means.** Add a reproducible benchmark and baseline; do not claim calibrated fit or cross-job score comparability without evidence.
+4. **Harden delivery and the API.** Build the image in CI, run as non-root, paginate/prefetch the application API, and skip scoring on unchanged insight cache hits.
+5. **Build next actions and reminders as the next product feature.** Add optional per-application actions and dates, surface due/overdue work in-app, and defer email until users opt in and the workflow is validated.
+6. **Shorten the first-use path.** Turn the existing dashboard guidance into direct, state-aware steps ending with one comparison; avoid a forced wizard.
+7. **Improve role capture and history.** Add user-reviewed extraction from pasted posting text and a structured timeline of status changes and key events. Do not crawl job boards.
+8. **Improve ongoing use and learning.** Add application search/status filters as lists grow and gather explicit feedback on useful or misleading comparison evidence; keep feedback out of automatic training.
+9. **Complete data lifecycle and governance.** Add user-scoped export, account deletion, password recovery, and concise model/data documentation before relying on real job-search data.
+10. **Keep evidence-backed requirement extraction after the core loop.** Preserve source quotes, user edits, and confirmation before extracted requirements affect matching.
+11. **Defer speculative scope.** Do not prioritize a chatbot, broad job-board scraping, calendar integrations, or automatic cover-letter generation until user evidence justifies their maintenance, privacy, and accuracy costs.
+12. **Consider agent/LLM work only against a defined gap.** If lexical comparison cannot solve a specific user problem, prototype separately with least-privilege tools, human approval for consequential actions, adversarial tests, cost/latency measures, and an evaluation gate. Otherwise preserve the simpler matcher.
 
 ## 10. Draft GitHub Issues
 
+The CSV below is a deduplicated set of proposed issues with titles, bodies, priorities, and suggested milestones. It is ordered by priority tier (P0, then P1, then P2); next-action reminders lead the P1 product work. These are drafts for the repository's issue tracker.
+
 ```csv
 Title,Body,Labels,Milestone
+==========
+*** The 403 is a GitHub connection permissions problem: the connector reports no granted scopes, and the local GitHub CLI token is invalid. I can’t grant or refresh those credentials from the available tools. Please reconnect GitHub with permission to create issues in this repository; then I can submit them. git diff --check passes.
+===========
 "Exclude local secrets and development files from Docker image","Add a .dockerignore that excludes .env files, Git metadata, virtual environments, caches, coverage files, and local databases while retaining .env.example. Build and inspect the image to confirm sensitive local files are absent.","security;docker;P0","Portfolio safety"
 "Guard demo seeding against production use","Refuse to run seed_demo_data under production settings unless an explicit override is supplied. Avoid creating a production-capable demo superuser or printing credentials outside local/test, and keep stale-record deletion behind the same safeguard. Add command tests.","security;data-safety;P0","Portfolio safety"
+"Add next-action dates and in-app follow-up reminders","Add an optional next action and due date to each application; surface upcoming and overdue work on the dashboard and in an in-app reminder surface. Let users update, complete, or clear actions. Start in-app; defer email until explicit opt-in and validation. Test date behavior, ownership, completion, and dashboard states.","product;dashboard;follow-up;P1","Product value"
 "Fix lemmatization and technical skill token boundaries","Use WordNet lemmas when available and fallback rules only when its data is unavailable; preserve the original when uncertain. Split Python/Django and React|TypeScript, preserve technical terms, and add regressions for business, making, acronyms, Unicode, and the declared language assumptions.","bug;nlp;testing;P1","AI evidence"
 "Evaluate score comparability and matching quality","Add a reviewed benchmark with within-profile ranking checks, a keyword baseline, threshold/error analysis, and cases for boilerplate, short text, acronyms, Unicode, and preprocessing versions. Use synthetic data by default; use user-labeled examples only with clear consent. Do not imply calibrated fit or cross-job comparability without evidence.","ai;evaluation;testing;P1","AI evidence"
 "Use only appropriate job text as default matching input","Review build_job_source_text and default to job title and description; exclude company and private application-level notes unless evaluation and user-facing controls justify them. Document the separate ApplicationNote timeline path and test source/hash behavior.","ai;privacy;nlp;P1","AI evidence"
@@ -277,12 +329,16 @@ Title,Body,Labels,Milestone
 "Clarify Trackly's deterministic NLP feature and demo in the README","Add a concise input-to-output explanation, a representative result, explicit no-LLM/agent wording, stable screenshots or fallback links, and links to limitations and evaluation evidence. Keep claims aligned with implementation and point detailed deployment/verification instructions to the existing docs.","documentation;portfolio;P1","Portfolio presentation"
 "Centralize insight pipeline configuration","Use one source of truth for pipeline version, thresholds, vectorizer settings, term limits, and approved phrases. Add contract tests and document when a behavior change requires a pipeline version update.","ai;maintainability;testing;P2","AI evidence"
 "Return unchanged insights before repeating TF-IDF scoring","Normalize inputs and compute the source hash once, then return the matching stored insight before fitting TF-IDF when application, profile, hash, and pipeline version are unchanged. Test cache hits skip scoring and changed versions/sources still re-run analysis.","ai;performance;testing;P2","Inference efficiency"
-"Add next-action dates and in-app follow-up reminders","Add an optional next action and due date, surface upcoming/overdue items in the dashboard, and add an in-app reminder. If this feature is out of scope, revise landing-page copy that currently promises visible deadlines and next actions. Defer email reminders until validated.","product;dashboard;follow-up;P2","Product value"
 "Prototype user-correctable job requirement extraction","Prototype must-have/nice-to-have extraction with short source quotes and user edit/accept controls. Keep unconfirmed items out of scoring; evaluate quote fidelity and errors. If an external provider is used, get user approval, treat source text as untrusted, validate the response schema and quotes, and set timeouts/retry bounds.","ai;nlp;human-review;P2","AI exploration"
+"Guide new users to their first application comparison","Build on the current dashboard empty state with a state-aware path through target profile creation, adding one application, and generating the first comparison. Derive progress from existing records, provide direct next-step actions, and keep navigation flexible rather than forcing a wizard. Test new and partially completed accounts.","product;onboarding;P2","Product value"
+"Capture job postings from pasted text with user review","Allow users to paste a job posting and save its source URL. Propose title, company, and description for review and editing before saving. Use supplied text only; do not fetch pages or introduce broad job-board scraping. Test incomplete formats, edits, URL handling, and confirmation before persistence.","product;capture;privacy;P2","Product value"
+"Record application status changes and key events","Add a structured chronological timeline for status transitions and events such as application sent, recruiter contacted, interview booked, and offer received. Include event date and optional note; derive time-in-stage from status transitions. Test ownership, ordering, updates, and duration calculations.","product;history;P2","Product value"
+"Collect feedback on comparison evidence","Let users mark insight terms or evidence as useful or misleading, with an optional reason. Keep feedback user-scoped and do not silently train on it; use voluntarily contributed, reviewed examples for evaluation. Test ownership and confirm feedback does not change scores.","product;ai-feedback;evaluation;P2","AI exploration"
+"Add search and filters to the application list","Add user-scoped title/company search and status filters to the application list. Preserve filters through pagination and provide a clear reset state. After next-action dates exist, consider due/overdue filters. Test combined filters, empty results, pagination, and ownership.","product;search;P2","Product value"
 "Add privacy-safe insight generation telemetry if needed","Measure inference duration first. If operationally useful, log pipeline version, duration, and created/reused outcome with safe identifiers. Add tests proving raw job text, notes, keywords, and explanations are not logged.","ai;observability;security;P2","Operational readiness"
 "Add Python and GitHub Actions dependency vulnerability checks","Add Dependabot configuration and a CI vulnerability scan for pinned Python dependencies and GitHub Actions. Document how findings are triaged; do not claim the current dependency set is vulnerable without scan evidence.","security;dependencies;ci;P2","Delivery confidence"
 "Add a maintained Playwright demo smoke test","Automate login and a seeded application-to-insight browser flow in a documented test path. Keep it deterministic; move Playwright/Chromium out of the production image if they are only needed for tests.","testing;browser;e2e;P2","Delivery confidence"
 "Publish a machine-readable API schema","Expose or generate an OpenAPI schema for the authenticated job and insight endpoints, including example insight request/response and ownership/auth behavior. Keep docs/api-contract.md aligned with the schema.","api;documentation;P2","Portfolio presentation"
-"Add account recovery and user data lifecycle flows","Before onboarding real users, add password reset with production email delivery, user-scoped export, and account deletion. Test token expiry/reuse, deletion cascades, and export ownership.","accounts;privacy;product;P2","Product readiness"
+"Add account recovery and user data lifecycle flows","Before onboarding real users, add password reset with production email delivery, user-scoped export, and account deletion. Export tracked applications, notes, target profiles, insight records, and history in a documented format. Test token expiry/reuse, export isolation, and deletion cascades.","accounts;privacy;product;P2","Product readiness"
 "Align the README Django badge with the pinned version","Update the README Django badge from 5.1 to match requirements.txt, or generate the displayed version from a single maintained metadata source.","documentation;maintenance;P2","Portfolio presentation"
 ```
