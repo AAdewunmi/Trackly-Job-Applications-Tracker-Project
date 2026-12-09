@@ -43,9 +43,14 @@ POSTGRES_PORT=5432
 Set `DJANGO_SECRET_KEY` and `POSTGRES_PASSWORD` to local-only values. They do
 not need to match production values.
 
-If `POSTGRES_PASSWORD`, `POSTGRES_USER`, or `POSTGRES_DB` are changed after the
-PostgreSQL volume has already been created, recreate the local database volume
-or restore the values that were used when the volume was initialised.
+`make up` synchronizes the configured `POSTGRES_PASSWORD` with the PostgreSQL
+role before starting the web app, including when the database volume already
+exists. This keeps the database and app credentials aligned without deleting
+database data. If you start services directly with Docker Compose, run
+`./scripts/sync-local-db-password.sh` first.
+
+Changing `POSTGRES_USER` or `POSTGRES_DB` after the volume has been initialized
+still requires a deliberate database migration or a fresh volume.
 
 ## Start Services
 
