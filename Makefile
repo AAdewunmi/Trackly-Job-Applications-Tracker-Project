@@ -39,6 +39,7 @@ build:
 	$(COMPOSE) build
 
 up:
+	./scripts/sync-local-db-password.sh
 	$(COMPOSE) up
 
 down:
