@@ -269,5 +269,6 @@ __marimo__/
 .streamlit/secrets.toml
 
 # Private local AI engineering review documents
+docs/ai-engineering-review.md
 docs/ai-ml-engineering-review.md
 docs/trackly-ai-engineer-improvement.md
